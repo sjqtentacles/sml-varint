@@ -1,0 +1,6 @@
+(* Source files for the sml-varint library, in dependency order. *)
+
+$(SML_LIB)/basis/basis.mlb
+
+varint.sig
+varint.sml
