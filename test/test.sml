@@ -178,6 +178,86 @@ struct
         [9223372036854775807, 18446744073709551615, 4294967295, 1099511627776]
       val () = check "uvarint round-trips at 64-bit magnitudes"
                  (List.all (fn v => decodeUVarint (encodeUVarint v) = SOME (v, String.size (encodeUVarint v))) big64)
+
+      (* ---- Properties (sml-check) ----
+         decode-of-encode is the central law for every codec here: for any
+         value, decoding what we just encoded must return the original
+         value (and, where applicable, the exact byte count). The fixed
+         vectors above only cover a handful of hand-picked magnitudes;
+         these properties fuzz across a wide magnitude range built from
+         products of two bounded ints so LargeInt values reach well past
+         32 bits without ever overflowing MLton's 32-bit default `int`
+         during generation. *)
+      val () = section "Properties (sml-check)"
+
+      fun showLI (v : LargeInt.int) = LargeInt.toString v
+
+      (* Non-negative LargeInt magnitudes spread up to ~1e18 (well below
+         2^63-1), safe for the unsigned/protobuf varint families. *)
+      val genNonNeg : LargeInt.int Check.gen =
+        Check.map2 (fn a => fn b => LargeInt.fromInt a * LargeInt.fromInt b)
+          (Check.choose (0, 1000000000)) (Check.choose (0, 1000000000))
+
+      (* Signed LargeInt magnitudes, both signs, similarly bounded. *)
+      val genSigned : LargeInt.int Check.gen =
+        Check.map2 (fn a => fn b => LargeInt.fromInt a * LargeInt.fromInt b)
+          (Check.choose (~1000000000, 1000000000)) (Check.choose (~1000000000, 1000000000))
+
+      val () =
+        check "prop: encodeUVarint/decodeUVarint round-trips (non-negative)"
+          (case Check.quickCheck
+                  (Check.forAll genNonNeg showLI
+                     (fn v => decodeUVarint (encodeUVarint v)
+                                = SOME (v, String.size (encodeUVarint v)))) of
+               Check.Passed _ => true
+             | Check.Failed _ => false)
+
+      val () =
+        check "prop: encodeSVarint/decodeSVarint round-trips (signed, DWARF)"
+          (case Check.quickCheck
+                  (Check.forAll genSigned showLI
+                     (fn v => decodeSVarint (encodeSVarint v)
+                                = SOME (v, String.size (encodeSVarint v)))) of
+               Check.Passed _ => true
+             | Check.Failed _ => false)
+
+      val () =
+        check "prop: zigzagEncode/zigzagDecode round-trips (signed)"
+          (case Check.quickCheck
+                  (Check.forAll genSigned showLI
+                     (fn v => zigzagDecode (zigzagEncode v) = v)) of
+               Check.Passed _ => true
+             | Check.Failed _ => false)
+
+      (* Length-prefixed framing round-trips over random byte strings. *)
+      val genByteStr : string Check.gen =
+        Check.map (String.implode o List.map Char.chr)
+          (Check.resize 300 (Check.listOf (Check.choose (0, 255))))
+      fun showByteStr (s : string) = "<" ^ Int.toString (String.size s) ^ " bytes>"
+
+      val () =
+        check "prop: encodePrefixed/decodePrefixed round-trips"
+          (case Check.quickCheck
+                  (Check.forAll genByteStr showByteStr
+                     (fn s => decodePrefixed (encodePrefixed s)
+                                = SOME (s, String.size (encodePrefixed s)))) of
+               Check.Passed _ => true
+             | Check.Failed _ => false)
+
+      (* decodeAllU reconstructs an entire packed stream of uvarints. *)
+      val genUVarintList : LargeInt.int list Check.gen =
+        Check.resize 20 (Check.listOf genNonNeg)
+
+      fun showLIList xs = "[" ^ String.concatWith "," (List.map showLI xs) ^ "]"
+
+      val () =
+        check "prop: decodeAllU reconstructs a packed uvarint stream"
+          (case Check.quickCheck
+                  (Check.forAll genUVarintList showLIList
+                     (fn xs =>
+                        decodeAllU (String.concat (List.map encodeUVarint xs)) = SOME xs)) of
+               Check.Passed _ => true
+             | Check.Failed _ => false)
     in
       Harness.run ()
     end
