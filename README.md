@@ -44,11 +44,14 @@ structure Varint : sig
   val zigzagEncode  : LargeInt.int -> LargeInt.int
   val zigzagDecode  : LargeInt.int -> LargeInt.int
 
-  (* Protocol Buffers varint (two's-complement negatives, n + 2^64). *)
+  (* Protocol Buffers varint (two's-complement negatives, n + 2^64).
+     encodeVarint raises unless ~2^63 <= n < 2^64; decodeVarint, decodeZigzag
+     and decodePrefixed return NONE past 10 bytes or 64 bits. *)
   val encodeVarint  : LargeInt.int -> string
   val decodeVarint  : string -> (LargeInt.int * int) option
 
-  (* protobuf sint32/sint64: zigzag then LEB128. *)
+  (* protobuf sint32/sint64: zigzag then LEB128. encodeZigzag raises unless
+     ~2^63 <= n < 2^63. *)
   val encodeZigzag  : LargeInt.int -> string
   val decodeZigzag  : string -> (LargeInt.int * int) option
 
@@ -159,14 +162,14 @@ examples/
   demo.sml       encodes integers in every codec + decodes a stream
 test/
   harness.sml    shared assertion harness
-  test.sml       LEB128 / zigzag / protobuf / framing / stream vectors (85 checks)
+  test.sml       LEB128 / zigzag / protobuf / framing / stream vectors (108 checks)
   entry.sml / main.sml
 tools/polybuild  Poly/ML build wrapper
 ```
 
 ## Tests
 
-85 deterministic checks: byte-exact **unsigned LEB128** at the `0`/`1`/`127`/
+108 deterministic checks: byte-exact **unsigned LEB128** at the `0`/`1`/`127`/
 `128`/`16383`/`16384`/`2^32` boundaries (`300` → `ac 02`, `624485` →
 `e5 8e 26`); byte-exact **signed LEB128** (DWARF sign-extension: `~1` → `7f`,
 `64` → `c0 00`, `~128` → `80 7f`); **zigzag** golden pairs (`~1`→`1`, `1`→`2`,
