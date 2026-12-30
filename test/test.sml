@@ -136,6 +136,53 @@ struct
       val () = check "prefix round-trip 200 bytes"
                  (decodePrefixed (encodePrefixed big) = SOME (big, 2 + 200))
 
+      (* a length no string can hold is truncated input, not Overflow *)
+      fun frame s = (case decodePrefixed s of NONE => "NONE" | SOME _ => "SOME")
+                    handle _ => "raised"
+      val () = checkString "length 2^31-1 -> NONE"
+                 ("NONE", frame (bytes [0xff,0xff,0xff,0xff,0x07]))
+      val () = checkString "length 2^31 -> NONE"
+                 ("NONE", frame (bytes [0x80,0x80,0x80,0x80,0x08]))
+      val () = checkString "length 2^64-1 -> NONE"
+                 ("NONE", frame (bytes [0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0x01]))
+      val () = checkString "length one more than the payload -> NONE"
+                 ("NONE", frame (bytes [0x02, 0x61]))
+
+      (* ---- the 64-bit limits of the protobuf forms ---- *)
+      val () = section "64-bit limits"
+      fun raisesVarint f = (ignore (f ()); false) handle Varint _ => true
+      val ff9 = [0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff]
+      val () = checkString "encodeVarint ~2^63"
+                 (bytes [0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x80,0x01],
+                  encodeVarint ~9223372036854775808)
+      val () = checkString "encodeVarint 2^64-1"
+                 (bytes (ff9 @ [0x01]), encodeVarint 18446744073709551615)
+      val () = check "encodeVarint ~2^63-1 raises"
+                 (raisesVarint (fn () => encodeVarint ~9223372036854775809))
+      val () = check "encodeVarint 2^64 raises"
+                 (raisesVarint (fn () => encodeVarint 18446744073709551616))
+      val () = checkString "encodeZigzag ~2^63"
+                 (bytes (ff9 @ [0x01]), encodeZigzag ~9223372036854775808)
+      val () = check "decodeZigzag 2^64-1 form"
+                 (decodeZigzag (bytes (ff9 @ [0x01])) = SOME (~9223372036854775808, 10))
+      val () = check "encodeZigzag ~2^63-1 raises"
+                 (raisesVarint (fn () => encodeZigzag ~9223372036854775809))
+      val () = check "encodeZigzag 2^63 raises"
+                 (raisesVarint (fn () => encodeZigzag 9223372036854775808))
+      val () = check "decodeVarint tenth byte 2 -> NONE"
+                 (decodeVarint (bytes (ff9 @ [0x02])) = NONE)
+      val () = check "decodeVarint 11 bytes -> NONE"
+                 (decodeVarint (bytes (ff9 @ [0xff, 0x7f])) = NONE)
+      val () = check "decodeVarint 11 bytes of zero groups -> NONE"
+                 (decodeVarint (bytes (List.tabulate (10, fn _ => 0x80) @ [0x00])) = NONE)
+      val () = check "decodeZigzag 11 bytes -> NONE"
+                 (decodeZigzag (bytes (ff9 @ [0xff, 0x7f])) = NONE)
+      val () = check "decodeUVarint stays unbounded"
+                 (decodeUVarint (bytes (ff9 @ [0xff, 0x7f])) = SOME (151115727451828646838271, 11))
+      (* used to loop until memory ran out, so it comes last *)
+      val () = check "encodeVarint ~2^64-1 raises"
+                 (raisesVarint (fn () => encodeVarint ~18446744073709551617))
+
       (* ---- incremental / multi-value stream decode ---- *)
       val () = section "decodeUVarintAt / decodeAllU (stream)"
       val stream = String.concat

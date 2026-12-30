@@ -44,7 +44,9 @@ sig
   exception Varint of string
 
   (* ---- LEB128, unsigned (base-128) ---- *)
-  (* `encodeUVarint` raises `Varint` on a negative argument. *)
+  (* `encodeUVarint` raises `Varint` on a negative argument. The LEB128
+     decoders accept any length (arbitrary precision), at a cost quadratic in
+     the number of continuation bytes; the 64-bit decoders below do not. *)
   val encodeUVarint : LargeInt.int -> string
   val decodeUVarint : string -> (LargeInt.int * int) option   (* value, bytes consumed *)
 
@@ -57,15 +59,20 @@ sig
   val zigzagDecode : LargeInt.int -> LargeInt.int
 
   (* ---- Protocol Buffers varint (two's-complement negatives) ---- *)
-  (* Byte-identical to sml-protobuf's Protobuf.encodeVarint/decodeVarint. *)
+  (* Byte-identical to sml-protobuf's Protobuf.encodeVarint/decodeVarint for
+     64-bit values. `encodeVarint` raises `Varint` unless ~2^63 <= n < 2^64;
+     `decodeVarint` returns NONE after 10 bytes or for a value of 2^64 or more. *)
   val encodeVarint : LargeInt.int -> string
   val decodeVarint : string -> (LargeInt.int * int) option
 
   (* ---- protobuf sint32/sint64: zigzag then LEB128 ---- *)
+  (* `encodeZigzag` raises `Varint` unless ~2^63 <= n < 2^63; `decodeZigzag`
+     has the limits of `decodeVarint`. *)
   val encodeZigzag : LargeInt.int -> string
   val decodeZigzag : string -> (LargeInt.int * int) option
 
   (* ---- length-delimited framing ---- *)
+  (* The length has the limits of `decodeVarint`. *)
   val encodePrefixed : string -> string
   val decodePrefixed : string -> (string * int) option        (* payload, total bytes consumed *)
 

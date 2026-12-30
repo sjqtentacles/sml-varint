@@ -13,9 +13,10 @@
        0..127 and `n div 128` is an arithmetic (floor) shift right by 7 — which
        is exactly what signed LEB128 sign extension needs.
      - The unsigned core (`leb128`) is shared by `encodeUVarint`, `encodeVarint`
-       (after the two's-complement fold), and `encodeZigzag`; `decodeUVarint`
-       is likewise the shared decode used by the protobuf and zigzag paths, so
-       the byte forms stay identical to sml-protobuf by construction. *)
+       (after the two's-complement fold), and `encodeZigzag`; `decodeBase128`
+       is likewise the shared decode, unbounded for `decodeUVarint` and limited
+       to 64 bits for the protobuf, zigzag and framing paths, so the byte forms
+       stay identical to sml-protobuf by construction. *)
 
 structure Varint :> VARINT =
 struct
@@ -24,6 +25,7 @@ struct
   (* 2^64: maps a negative protobuf varint to its unsigned two's-complement
      representation, matching protoc's treatment of negative int32/int64. *)
   val twoPow64 : LargeInt.int = 18446744073709551616
+  val twoPow63 : LargeInt.int = 9223372036854775808
 
   (* ---- shared unsigned core ---- *)
 
@@ -47,9 +49,11 @@ struct
     if n < 0 then raise Varint "encodeUVarint: negative argument"
     else leb128 n
 
-  fun decodeUVarint (s : string) : (LargeInt.int * int) option =
+  (* Decode base-128 from the start of `s`, reading at most `limit` bytes;
+     NONE if the value has not ended by then. *)
+  fun decodeBase128 (limit : int) (s : string) : (LargeInt.int * int) option =
     let
-      val n = String.size s
+      val n = Int.min (limit, String.size s)
       fun loop i mult acc =
         if i >= n then NONE
         else
@@ -61,8 +65,16 @@ struct
             else loop (i + 1) (mult * 128) acc'
           end
     in
-      if n = 0 then NONE else loop 0 1 0
+      loop 0 1 0
     end
+
+  fun decodeUVarint s = decodeBase128 (String.size s) s
+
+  (* A protobuf varint holds 64 bits: at most 10 bytes, value below 2^64. *)
+  fun decodeU64 (s : string) : (LargeInt.int * int) option =
+    case decodeBase128 10 s of
+        SOME (v, used) => if v < twoPow64 then SOME (v, used) else NONE
+      | NONE => NONE
 
   (* ---- signed LEB128 (DWARF-style sign extension) ---- *)
 
@@ -113,14 +125,19 @@ struct
   (* ---- Protocol Buffers varint (two's-complement negatives) ---- *)
 
   fun encodeVarint (n : LargeInt.int) : string =
-    leb128 (if n < 0 then n + twoPow64 else n)
-  val decodeVarint = decodeUVarint
+    if n < ~twoPow63 orelse n >= twoPow64
+    then raise Varint "encodeVarint: argument outside the 64-bit range"
+    else leb128 (if n < 0 then n + twoPow64 else n)
+  val decodeVarint = decodeU64
 
   (* ---- protobuf sint32/sint64: zigzag then LEB128 ---- *)
 
-  fun encodeZigzag (n : LargeInt.int) : string = leb128 (zigzagEncode n)
+  fun encodeZigzag (n : LargeInt.int) : string =
+    if n < ~twoPow63 orelse n >= twoPow63
+    then raise Varint "encodeZigzag: argument outside the signed 64-bit range"
+    else leb128 (zigzagEncode n)
   fun decodeZigzag (s : string) : (LargeInt.int * int) option =
-    case decodeUVarint s of
+    case decodeU64 s of
         NONE => NONE
       | SOME (u, used) => SOME (zigzagDecode u, used)
 
@@ -130,14 +147,14 @@ struct
     leb128 (LargeInt.fromInt (String.size s)) ^ s
 
   fun decodePrefixed (s : string) : (string * int) option =
-    case decodeUVarint s of
+    case decodeU64 s of
         NONE => NONE
       | SOME (len, used) =>
-          let val len = LargeInt.toInt len
-          in
-            if len < 0 orelse used + len > String.size s then NONE
-            else SOME (String.substring (s, used, len), used + len)
-          end
+          (* compare before narrowing: `len` may not fit the default int *)
+          if len > LargeInt.fromInt (String.size s - used) then NONE
+          else
+            let val len = LargeInt.toInt len
+            in SOME (String.substring (s, used, len), used + len) end
 
   (* ---- incremental / stream decode ---- *)
 
